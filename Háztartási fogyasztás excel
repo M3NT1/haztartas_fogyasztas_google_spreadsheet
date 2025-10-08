@@ -6,6 +6,7 @@
  * – Két­sávos tarifa­számítás (rezsi/piaci + küszöb)
  * – Adatok archiválása az Archív lapra
  * – Automatikus grafikonok a Grafikonok lapon
+ * – Statisztikák: típusonként havi és éves bontás (fogyasztás + költség)
  * – Null-safe hibaellenőrzés és validáció repair
  */
 
@@ -18,7 +19,7 @@ function onOpen() {
     .addToUi();
 }
 
-// Normalizálás C oszlopban (Típus)
+// Normalizálás C oszlopban (Típus) – kézi beírásnál kanonikus alak
 function onEdit(e) {
   try {
     if (!e || !e.range) return;
@@ -35,7 +36,10 @@ function onEdit(e) {
 function initFlexibleByType_COMPLETE() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   try {
+    // 0) Archiválás a meglévő Napi_Adatok lapról
     backupExistingData();
+
+    // 1) Lapok létrehozása/tisztítása és felépítése
     ['Beállítások','Napi_Adatok','Statisztikák','Grafikonok','Archív'].forEach(name => {
       let sh = ss.getSheetByName(name);
       sh ? sh.clear() : sh = ss.insertSheet(name);
@@ -47,8 +51,11 @@ function initFlexibleByType_COMPLETE() {
         case 'Archív': setupArchiveSheet_COMPLETE(sh); break;
       }
     });
+
+    // 2) Formázások és validációk
     applyConditionalFormattingByType_COMPLETE();
     repairValidations_COMPLETE();
+
     ss.toast('Rendszer inicializálva, adatok archiválva, grafikonok létrehozva');
   } catch (e) {
     ss.toast('Hiba: ' + e);
@@ -56,23 +63,28 @@ function initFlexibleByType_COMPLETE() {
   }
 }
 
+// Meglévő Napi_Adatok tartalom átmentése az Archív lapra (fejléc+adatok)
 function backupExistingData() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const oldSheet = ss.getSheetByName('Napi_Adatok');
   const archive = ss.getSheetByName('Archív') || ss.insertSheet('Archív');
   if (!oldSheet) return;
   const lastRow = oldSheet.getLastRow();
-  if (lastRow < 2) return;
-  const data = oldSheet.getRange(1,1,lastRow,oldSheet.getLastColumn()).getValues();
+  if (lastRow < 2) return; // nincs adat
+  const data = oldSheet.getRange(1, 1, lastRow, oldSheet.getLastColumn()).getValues();
   const destRow = archive.getLastRow() + 1;
   archive.insertRowsAfter(archive.getLastRow(), data.length);
-  archive.getRange(destRow,1,data.length,data[0].length).setValues(data);
+  archive.getRange(destRow, 1, data.length, data[0].length).setValues(data);
 }
 
 function setupSettingsSheet_COMPLETE(sh) {
   if (!sh) return;
-  const hdr = ['Óra típusa','Rezsi ár','Piaci ár','Küszöb (unit/nap)'];
-  const data = [['Villany',36.386,70.104,6.9],['Gáz',102.00,747.00,4.7],['Víz',297.00,369.00,0.5]];
+  const hdr = ['Óra típusa', 'Rezsi ár', 'Piaci ár', 'Küszöb (unit/nap)'];
+  const data = [
+    ['Villany', 36.386, 70.104, 6.9],
+    ['Gáz', 102.00, 747.00, 4.7],
+    ['Víz', 297.00, 369.00, 0.5]
+  ];
   sh.getRange(1,1,1,4).setValues([hdr]).setFontWeight('bold');
   sh.getRange(2,1,3,4).setValues(data);
   sh.setFrozenRows(1);
@@ -81,47 +93,82 @@ function setupSettingsSheet_COMPLETE(sh) {
 
 function setupDataSheet_COMPLETE(sh, ss) {
   if (!sh) return;
-  const hdr = ['Dátum+idő','Mérőállás','Típus','Fogy.','Időköz (óra)','Átlag','Költség','Megj.'];
+  const hdr = ['Dátum+idő', 'Mérőállás', 'Típus', 'Fogy.', 'Időköz (óra)', 'Átlag', 'Költség', 'Megj.'];
   sh.getRange(1,1,1,hdr.length).setValues([hdr]).setFontWeight('bold');
   sh.setFrozenRows(1);
   sh.setColumnWidths(1,hdr.length,130);
 
-  sh.getRange('A2:A').setNumberFormat('yyyy.mm.dd hh:mm')
+  // Dátum+idő választó és formátum
+  sh.getRange('A2:A')
+    .setNumberFormat('yyyy.mm.dd hh:mm')
     .setDataValidation(SpreadsheetApp.newDataValidation().requireDate().setAllowInvalid(false).build());
 
+  // Típus legördülő – stabil fix lista
   const typeRuleFixed = SpreadsheetApp.newDataValidation()
     .requireValueInList(['Villany','Gáz','Víz'], true)
     .setAllowInvalid(false)
     .build();
   sh.getRange('C2:C').setDataValidation(typeRuleFixed);
 
+  // Sorpuffer
   if (sh.getMaxRows() < 500) sh.insertRowsAfter(sh.getMaxRows(), 500 - sh.getMaxRows());
 
+  // D: Fogyasztás – azonos típusú előző leolvasás automatikus keresése (bármilyen sorrend, napi több rögzítés is OK)
   sh.getRange('D2:D').setFormula('=IF(ROW()<=2,"",LET(t,C2,d,A2,curr,B2,tbl,SORT(FILTER({A:A,B:B},(C:C=t)*(A:A<d)),1,TRUE),n,ROWS(tbl),IF(n=0,"",LET(prev,INDEX(tbl,n,2),IF(curr=prev,0,IF(curr>prev,curr-prev,curr+10000-prev))))))');
 
+  // E: Időköz (óra) – azonos típusú előző leolvasás dátumához viszonyítva
   sh.getRange('E2:E').setFormula('=IF(ROW()<=2,"",LET(t,C2,d,A2,dt,SORT(FILTER(A:A,(C:C=t)*(A:A<d)),1,TRUE),n,ROWS(dt),IF(n=0,"",ABS((d-INDEX(dt,n,1))*24))))');
 
+  // F: Átlag (egység/óra)
   sh.getRange('F2:F').setFormula('=IF(ROW()<=2,"",IF(OR(D2="",E2="",E2=0),"",D2/E2))');
 
+  // G: Költség (két­sávos: rezsi/piaci ár + küszöb)
   sh.getRange('G2:G').setFormula('=IF(ROW()<=2,"",LET(f,D2,t,C2,m,MATCH(t,\'Beállítások\'!A:A,0),r,INDEX(\'Beállítások\'!B:B,m),p,INDEX(\'Beállítások\'!C:C,m),k,INDEX(\'Beállítások\'!D:D,m),IF(f="","",IF(f<=k,f*r,k*r+(f-k)*p))))');
 }
 
 function setupStatsSheet_COMPLETE(sh) {
   if (!sh) return;
+  sh.clear();
   const hdr = ['MUTATÓ','ÉRTÉK','Megjegyzés'];
   const rows = [
-    ['Mai leolvasások','=COUNTIFS(Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)','db'],
-    ['Mai villany','=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Villany",Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)','kWh'],
-    ['Mai gáz','=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Gáz",Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)','m³'],
-    ['Mai víz','=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Víz",Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)','m³'],
-    ['Mai költség','=SUMIFS(Napi_Adatok!G:G,Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)','Ft'],
-    ['Havi villany','=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Villany",Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),MONTH(TODAY()),1))','kWh'],
-    ['Havi költség','=SUMIFS(Napi_Adatok!G:G,Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),MONTH(TODAY()),1))','Ft']
+    // Napi KPI-k
+    ['Mai leolvasások', '=COUNTIFS(Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)', 'db'],
+    ['Mai villany', '=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Villany",Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)', 'kWh'],
+    ['Mai gáz', '=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Gáz",Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)', 'm³'],
+    ['Mai víz', '=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Víz",Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)', 'm³'],
+    ['Mai költség', '=SUMIFS(Napi_Adatok!G:G,Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)', 'Ft'],
+
+    // Havi fogyasztások típusonként (aktuális hónap 1. napjától)
+    ['Havi villany fogyasztás', '=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Villany",Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),MONTH(TODAY()),1))', 'kWh'],
+    ['Havi gáz fogyasztás', '=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Gáz",Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),MONTH(TODAY()),1))', 'm³'],
+    ['Havi víz fogyasztás', '=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Víz",Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),MONTH(TODAY()),1))', 'm³'],
+    ['Havi költség összesen', '=SUMIFS(Napi_Adatok!G:G,Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),MONTH(TODAY()),1))', 'Ft'],
+
+    // Havi költségek típusonként (opcionális, hasznos bontás)
+    ['Havi villany költség', '=SUMIFS(Napi_Adatok!G:G,Napi_Adatok!C:C,"Villany",Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),MONTH(TODAY()),1))', 'Ft'],
+    ['Havi gáz költség', '=SUMIFS(Napi_Adatok!G:G,Napi_Adatok!C:C,"Gáz",Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),MONTH(TODAY()),1))', 'Ft'],
+    ['Havi víz költség', '=SUMIFS(Napi_Adatok!G:G,Napi_Adatok!C:C,"Víz",Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),MONTH(TODAY()),1))', 'Ft'],
+
+    // Éves fogyasztások típusonként (tárgyév)
+    ['Éves villany fogyasztás', '=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Villany",Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),1,1),Napi_Adatok!A:A,"<"&DATE(YEAR(TODAY())+1,1,1))', 'kWh'],
+    ['Éves gáz fogyasztás', '=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Gáz",Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),1,1),Napi_Adatok!A:A,"<"&DATE(YEAR(TODAY())+1,1,1))', 'm³'],
+    ['Éves víz fogyasztás', '=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Víz",Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),1,1),Napi_Adatok!A:A,"<"&DATE(YEAR(TODAY())+1,1,1))', 'm³'],
+    ['Éves költség összesen', '=SUMIFS(Napi_Adatok!G:G,Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),1,1),Napi_Adatok!A:A,"<"&DATE(YEAR(TODAY())+1,1,1))', 'Ft'],
+
+    // Éves költségek típusonként
+    ['Éves villany költség', '=SUMIFS(Napi_Adatok!G:G,Napi_Adatok!C:C,"Villany",Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),1,1),Napi_Adatok!A:A,"<"&DATE(YEAR(TODAY())+1,1,1))', 'Ft'],
+    ['Éves gáz költség', '=SUMIFS(Napi_Adatok!G:G,Napi_Adatok!C:C,"Gáz",Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),1,1),Napi_Adatok!A:A,"<"&DATE(YEAR(TODAY())+1,1,1))', 'Ft'],
+    ['Éves víz költség', '=SUMIFS(Napi_Adatok!G:G,Napi_Adatok!C:C,"Víz",Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),1,1),Napi_Adatok!A:A,"<"&DATE(YEAR(TODAY())+1,1,1))', 'Ft']
   ];
   sh.getRange(1,1,1,3).setValues([hdr]).setFontWeight('bold');
   sh.getRange(2,1,rows.length,3).setValues(rows);
   sh.setFrozenRows(1);
-  sh.setColumnWidths(1,3,260);
+  sh.setColumnWidths(1,3,280);
+
+  // Kiegészítő 12 hónapos pivot (táblás áttekintés) – opcionális
+  sh.getRange('E1').setValue('12 havi fogyasztás (pivot)').setFontWeight('bold');
+  // E3: 12 havi pivot (soronként hónap, oszloponként típus)
+  sh.getRange('E3').setFormula('=QUERY({TEXT(Napi_Adatok!A:A,"yyyy-MM"),Napi_Adatok!C:C,Napi_Adatok!D:D},"select Col1,sum(Col3) where Col1 is not null group by Col1 pivot Col2 label sum(Col3) \'\'",0)');
 }
 
 function setupChartsSheet_COMPLETE(sh, ss) {
@@ -149,7 +196,7 @@ function setupChartsSheet_COMPLETE(sh, ss) {
 
   const data = ss.getSheetByName('Napi_Adatok');
 
-  // 1) Összes fogyasztás időben – vonaldiagram (Napi_Adatok!A vs D)
+  // 1) Összes fogyasztás időben – vonal (Napi_Adatok!A vs D)
   try {
     const ch1 = sh.newChart()
       .setChartType(Charts.ChartType.LINE)
@@ -164,7 +211,7 @@ function setupChartsSheet_COMPLETE(sh, ss) {
     sh.insertChart(ch1);
   } catch (e) { console.error('ch1', e); }
 
-  // 2) Összköltség időben – vonaldiagram (Napi_Adatok!A vs G)
+  // 2) Összköltség időben – vonal (Napi_Adatok!A vs G)
   try {
     const ch2 = sh.newChart()
       .setChartType(Charts.ChartType.LINE)
@@ -179,7 +226,7 @@ function setupChartsSheet_COMPLETE(sh, ss) {
     sh.insertChart(ch2);
   } catch (e) { console.error('ch2', e); }
 
-  // 3) Napi összes fogyasztás – oszlopdiagram (Grafikonok!A:B)
+  // 3) Napi összes fogyasztás – oszlop (Grafikonok!A:B)
   try {
     const ch3 = sh.newChart()
       .setChartType(Charts.ChartType.COLUMN)
@@ -208,7 +255,7 @@ function setupChartsSheet_COMPLETE(sh, ss) {
     sh.insertChart(ch4);
   } catch (e) { console.error('ch4', e); }
 
-  // 5) Havi összköltség – oszlopdiagram (Grafikonok!E:F)
+  // 5) Havi összköltség – oszlop (Grafikonok!E:F)
   try {
     const ch5 = sh.newChart()
       .setChartType(Charts.ChartType.COLUMN)
