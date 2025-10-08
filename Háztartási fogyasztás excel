@@ -5,6 +5,7 @@
  * – Automatikus képletek (rendezett előző leolvasás keresése)
  * – Két­sávos tarifa­számítás (rezsi/piaci + küszöb)
  * – Adatok archiválása az Archív lapra
+ * – Automatikus grafikonok a Grafikonok lapon
  * – Null-safe hibaellenőrzés és validáció repair
  */
 
@@ -17,38 +18,24 @@ function onOpen() {
     .addToUi();
 }
 
-// Normalizálás C oszlopban (Típus): kézi beírásnál is kanonikus értékre áll
+// Normalizálás C oszlopban (Típus)
 function onEdit(e) {
   try {
     if (!e || !e.range) return;
     const sh = e.range.getSheet();
     if (sh.getName() !== 'Napi_Adatok') return;
-    const r = e.range.getRow();
-    const c = e.range.getColumn();
-    if (r < 2 || c !== 3) return; // csak C oszlop, 2. sortól
+    const r = e.range.getRow(), c = e.range.getColumn();
+    if (r < 2 || c !== 3) return;
     const raw = String(e.value || '').trim().toLowerCase();
-    const map = {
-      'villany': 'Villany',
-      'áram': 'Villany',
-      'aram': 'Villany',
-      'gáz': 'Gáz',
-      'gaz': 'Gáz',
-      'víz': 'Víz',
-      'viz': 'Víz'
-    };
+    const map = { 'villany':'Villany','áram':'Villany','aram':'Villany','gáz':'Gáz','gaz':'Gáz','víz':'Víz','viz':'Víz' };
     if (map[raw]) e.range.setValue(map[raw]);
-  } catch (err) {
-    console.error(err);
-  }
+  } catch (err) { console.error(err); }
 }
 
 function initFlexibleByType_COMPLETE() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   try {
-    // 0) Archiválás a meglévő Napi_Adatok lapról
     backupExistingData();
-
-    // 1) Lapok létrehozása/tisztítása és felépítése
     ['Beállítások','Napi_Adatok','Statisztikák','Grafikonok','Archív'].forEach(name => {
       let sh = ss.getSheetByName(name);
       sh ? sh.clear() : sh = ss.insertSheet(name);
@@ -56,44 +43,36 @@ function initFlexibleByType_COMPLETE() {
         case 'Beállítások': setupSettingsSheet_COMPLETE(sh); break;
         case 'Napi_Adatok': setupDataSheet_COMPLETE(sh, ss); break;
         case 'Statisztikák': setupStatsSheet_COMPLETE(sh); break;
-        case 'Grafikonok': setupChartsSheet_COMPLETE(sh); break;
+        case 'Grafikonok': setupChartsSheet_COMPLETE(sh, ss); break;
         case 'Archív': setupArchiveSheet_COMPLETE(sh); break;
       }
     });
-
-    // 2) Formázások és validációk
     applyConditionalFormattingByType_COMPLETE();
     repairValidations_COMPLETE();
-
-    ss.toast('Rendszer inicializálva és adatok archiválva');
+    ss.toast('Rendszer inicializálva, adatok archiválva, grafikonok létrehozva');
   } catch (e) {
     ss.toast('Hiba: ' + e);
     console.error(e);
   }
 }
 
-// Meglévő Napi_Adatok tartalom átmentése az Archív lapra (fejléc+adatok)
 function backupExistingData() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const oldSheet = ss.getSheetByName('Napi_Adatok');
   const archive = ss.getSheetByName('Archív') || ss.insertSheet('Archív');
   if (!oldSheet) return;
   const lastRow = oldSheet.getLastRow();
-  if (lastRow < 2) return; // nincs adat
-  const data = oldSheet.getRange(1, 1, lastRow, oldSheet.getLastColumn()).getValues();
+  if (lastRow < 2) return;
+  const data = oldSheet.getRange(1,1,lastRow,oldSheet.getLastColumn()).getValues();
   const destRow = archive.getLastRow() + 1;
   archive.insertRowsAfter(archive.getLastRow(), data.length);
-  archive.getRange(destRow, 1, data.length, data[0].length).setValues(data);
+  archive.getRange(destRow,1,data.length,data[0].length).setValues(data);
 }
 
 function setupSettingsSheet_COMPLETE(sh) {
   if (!sh) return;
-  const hdr = ['Óra típusa', 'Rezsi ár', 'Piaci ár', 'Küszöb (unit/nap)'];
-  const data = [
-    ['Villany', 36.386, 70.104, 6.9],
-    ['Gáz', 102.00, 747.00, 4.7],
-    ['Víz', 297.00, 369.00, 0.5]
-  ];
+  const hdr = ['Óra típusa','Rezsi ár','Piaci ár','Küszöb (unit/nap)'];
+  const data = [['Villany',36.386,70.104,6.9],['Gáz',102.00,747.00,4.7],['Víz',297.00,369.00,0.5]];
   sh.getRange(1,1,1,4).setValues([hdr]).setFontWeight('bold');
   sh.getRange(2,1,3,4).setValues(data);
   sh.setFrozenRows(1);
@@ -102,58 +81,42 @@ function setupSettingsSheet_COMPLETE(sh) {
 
 function setupDataSheet_COMPLETE(sh, ss) {
   if (!sh) return;
-  const hdr = ['Dátum+idő', 'Mérőállás', 'Típus', 'Fogy.', 'Időköz (óra)', 'Átlag', 'Költség', 'Megj.'];
+  const hdr = ['Dátum+idő','Mérőállás','Típus','Fogy.','Időköz (óra)','Átlag','Költség','Megj.'];
   sh.getRange(1,1,1,hdr.length).setValues([hdr]).setFontWeight('bold');
   sh.setFrozenRows(1);
   sh.setColumnWidths(1,hdr.length,130);
 
-  // Dátum+idő választó és formátum
-  sh.getRange('A2:A')
-    .setNumberFormat('yyyy.mm.dd hh:mm')
+  sh.getRange('A2:A').setNumberFormat('yyyy.mm.dd hh:mm')
     .setDataValidation(SpreadsheetApp.newDataValidation().requireDate().setAllowInvalid(false).build());
 
-  // Típus legördülő – stabil fix lista
   const typeRuleFixed = SpreadsheetApp.newDataValidation()
-    .requireValueInList(['Villany','Gáz','Víz'], true) // dropdown
+    .requireValueInList(['Villany','Gáz','Víz'], true)
     .setAllowInvalid(false)
     .build();
   sh.getRange('C2:C').setDataValidation(typeRuleFixed);
 
-  // Sorpuffer
   if (sh.getMaxRows() < 500) sh.insertRowsAfter(sh.getMaxRows(), 500 - sh.getMaxRows());
 
-  // D: Fogyasztás – azonos típusú előző leolvasás automatikus keresése (bármilyen sorrend, napi több rögzítés is OK)
-  sh.getRange('D2:D').setFormula(
-    '=IF(ROW()<=2,"",LET(t,C2,d,A2,curr,B2,tbl,SORT(FILTER({A:A,B:B},(C:C=t)*(A:A<d)),1,TRUE),n,ROWS(tbl),IF(n=0,"",LET(prev,INDEX(tbl,n,2),IF(curr=prev,0,IF(curr>prev,curr-prev,curr+10000-prev))))))'
-  );
+  sh.getRange('D2:D').setFormula('=IF(ROW()<=2,"",LET(t,C2,d,A2,curr,B2,tbl,SORT(FILTER({A:A,B:B},(C:C=t)*(A:A<d)),1,TRUE),n,ROWS(tbl),IF(n=0,"",LET(prev,INDEX(tbl,n,2),IF(curr=prev,0,IF(curr>prev,curr-prev,curr+10000-prev))))))');
 
-  // E: Időköz (óra) – azonos típusú előző leolvasás dátumához viszonyítva
-  sh.getRange('E2:E').setFormula(
-    '=IF(ROW()<=2,"",LET(t,C2,d,A2,dt,SORT(FILTER(A:A,(C:C=t)*(A:A<d)),1,TRUE),n,ROWS(dt),IF(n=0,"",ABS((d-INDEX(dt,n,1))*24))))'
-  );
+  sh.getRange('E2:E').setFormula('=IF(ROW()<=2,"",LET(t,C2,d,A2,dt,SORT(FILTER(A:A,(C:C=t)*(A:A<d)),1,TRUE),n,ROWS(dt),IF(n=0,"",ABS((d-INDEX(dt,n,1))*24))))');
 
-  // F: Átlag (egység/óra)
-  sh.getRange('F2:F').setFormula(
-    '=IF(ROW()<=2,"",IF(OR(D2="",E2="",E2=0),"",D2/E2))'
-  );
+  sh.getRange('F2:F').setFormula('=IF(ROW()<=2,"",IF(OR(D2="",E2="",E2=0),"",D2/E2))');
 
-  // G: Költség (két­sávos: rezsi/piaci ár + küszöb)
-  sh.getRange('G2:G').setFormula(
-    '=IF(ROW()<=2,"",LET(f,D2,t,C2,m,MATCH(t,\'Beállítások\'!A:A,0),r,INDEX(\'Beállítások\'!B:B,m),p,INDEX(\'Beállítások\'!C:C,m),k,INDEX(\'Beállítások\'!D:D,m),IF(f="","",IF(f<=k,f*r,k*r+(f-k)*p))))'
-  );
+  sh.getRange('G2:G').setFormula('=IF(ROW()<=2,"",LET(f,D2,t,C2,m,MATCH(t,\'Beállítások\'!A:A,0),r,INDEX(\'Beállítások\'!B:B,m),p,INDEX(\'Beállítások\'!C:C,m),k,INDEX(\'Beállítások\'!D:D,m),IF(f="","",IF(f<=k,f*r,k*r+(f-k)*p))))');
 }
 
 function setupStatsSheet_COMPLETE(sh) {
   if (!sh) return;
   const hdr = ['MUTATÓ','ÉRTÉK','Megjegyzés'];
   const rows = [
-    ['Mai leolvasások', '=COUNTIFS(Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)', 'db'],
-    ['Mai villany', '=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Villany",Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)', 'kWh'],
-    ['Mai gáz', '=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Gáz",Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)', 'm³'],
-    ['Mai víz', '=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Víz",Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)', 'm³'],
-    ['Mai költség', '=SUMIFS(Napi_Adatok!G:G,Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)', 'Ft'],
-    ['Havi villany', '=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Villany",Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),MONTH(TODAY()),1))', 'kWh'],
-    ['Havi költség', '=SUMIFS(Napi_Adatok!G:G,Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),MONTH(TODAY()),1))', 'Ft']
+    ['Mai leolvasások','=COUNTIFS(Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)','db'],
+    ['Mai villany','=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Villany",Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)','kWh'],
+    ['Mai gáz','=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Gáz",Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)','m³'],
+    ['Mai víz','=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Víz",Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)','m³'],
+    ['Mai költség','=SUMIFS(Napi_Adatok!G:G,Napi_Adatok!A:A,">="&TODAY(),Napi_Adatok!A:A,"<"&TODAY()+1)','Ft'],
+    ['Havi villany','=SUMIFS(Napi_Adatok!D:D,Napi_Adatok!C:C,"Villany",Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),MONTH(TODAY()),1))','kWh'],
+    ['Havi költség','=SUMIFS(Napi_Adatok!G:G,Napi_Adatok!A:A,">="&DATE(YEAR(TODAY()),MONTH(TODAY()),1))','Ft']
   ];
   sh.getRange(1,1,1,3).setValues([hdr]).setFontWeight('bold');
   sh.getRange(2,1,rows.length,3).setValues(rows);
@@ -161,17 +124,103 @@ function setupStatsSheet_COMPLETE(sh) {
   sh.setColumnWidths(1,3,260);
 }
 
-function setupChartsSheet_COMPLETE(sh) {
+function setupChartsSheet_COMPLETE(sh, ss) {
   if (!sh) return;
-  const tips = [
-    ['Diagramok'],
-    ['1) Fogyasztás trend – vonal (A vs D)'],
-    ['2) Költség trend – vonal (A vs G)'],
-    ['3) Havi bontás – oszlop (Villany/Gáz/Víz)'],
-    ['4) Rezsi vs piaci költség aránya – torta']
-  ];
-  sh.getRange(1,1,tips.length,1).setValues(tips);
-  sh.setColumnWidth(1,600);
+
+  // Segédtáblák
+  sh.clear();
+  sh.setFrozenRows(0);
+
+  // A:B – Napi összes fogyasztás
+  sh.getRange('A1:B1').setValues([['Nap','Összes fogyasztás']]).setFontWeight('bold');
+  sh.getRange('A2').setFormula('=QUERY({INT(Napi_Adatok!A:A), Napi_Adatok!D:D}, "select Col1, sum(Col2) where Col1 is not null group by Col1 label sum(Col2) \'\'", 0)');
+  sh.getRange('A:A').setNumberFormat('yyyy.mm.dd');
+
+  // E:F – Havi összköltség
+  sh.getRange('E1:F1').setValues([['Hónap','Összköltség']]).setFontWeight('bold');
+  sh.getRange('E2').setFormula('=QUERY({TEXT(Napi_Adatok!A:A,"yyyy-MM"), Napi_Adatok!G:G}, "select Col1, sum(Col2) where Col1 is not null group by Col1 label sum(Col2) \'\'", 0)');
+
+  // H:… – Napi fogyasztás típusonként (pivot)
+  sh.getRange('H1').setValue('Napi fogyasztás típusonként').setFontWeight('bold');
+  sh.getRange('H2').setFormula('=QUERY({INT(Napi_Adatok!A:A), Napi_Adatok!C:C, Napi_Adatok!D:D}, "select Col1, sum(Col3) where Col1 is not null group by Col1 pivot Col2 label sum(Col3) \'\'", 0)');
+
+  // Régi diagramok törlése
+  sh.getCharts().forEach(c => sh.removeChart(c));
+
+  const data = ss.getSheetByName('Napi_Adatok');
+
+  // 1) Összes fogyasztás időben – vonaldiagram (Napi_Adatok!A vs D)
+  try {
+    const ch1 = sh.newChart()
+      .setChartType(Charts.ChartType.LINE)
+      .addRange(data.getRange('A1:A'))
+      .addRange(data.getRange('D1:D'))
+      .setOption('title', 'Összes fogyasztás időben')
+      .setOption('legend', { position: 'bottom' })
+      .setOption('hAxis', { title: 'Idő' })
+      .setOption('vAxis', { title: 'Egység' })
+      .setPosition(10, 1, 0, 0)
+      .build();
+    sh.insertChart(ch1);
+  } catch (e) { console.error('ch1', e); }
+
+  // 2) Összköltség időben – vonaldiagram (Napi_Adatok!A vs G)
+  try {
+    const ch2 = sh.newChart()
+      .setChartType(Charts.ChartType.LINE)
+      .addRange(data.getRange('A1:A'))
+      .addRange(data.getRange('G1:G'))
+      .setOption('title', 'Összköltség időben')
+      .setOption('legend', { position: 'bottom' })
+      .setOption('hAxis', { title: 'Idő' })
+      .setOption('vAxis', { title: 'Ft' })
+      .setPosition(10, 9, 0, 0)
+      .build();
+    sh.insertChart(ch2);
+  } catch (e) { console.error('ch2', e); }
+
+  // 3) Napi összes fogyasztás – oszlopdiagram (Grafikonok!A:B)
+  try {
+    const ch3 = sh.newChart()
+      .setChartType(Charts.ChartType.COLUMN)
+      .addRange(sh.getRange('A1:B'))
+      .setOption('title', 'Napi összes fogyasztás')
+      .setOption('legend', { position: 'none' })
+      .setOption('hAxis', { title: 'Nap' })
+      .setOption('vAxis', { title: 'Egység' })
+      .setPosition(28, 1, 0, 0)
+      .build();
+    sh.insertChart(ch3);
+  } catch (e) { console.error('ch3', e); }
+
+  // 4) Napi fogyasztás típusonként – halmozott oszlop (Grafikonok!H2:Z)
+  try {
+    const ch4 = sh.newChart()
+      .setChartType(Charts.ChartType.COLUMN)
+      .addRange(sh.getRange('H2:Z'))
+      .setOption('title', 'Napi fogyasztás típusonként')
+      .setOption('isStacked', true)
+      .setOption('legend', { position: 'bottom' })
+      .setOption('hAxis', { title: 'Nap' })
+      .setOption('vAxis', { title: 'Egység' })
+      .setPosition(28, 9, 0, 0)
+      .build();
+    sh.insertChart(ch4);
+  } catch (e) { console.error('ch4', e); }
+
+  // 5) Havi összköltség – oszlopdiagram (Grafikonok!E:F)
+  try {
+    const ch5 = sh.newChart()
+      .setChartType(Charts.ChartType.COLUMN)
+      .addRange(sh.getRange('E1:F'))
+      .setOption('title', 'Havi összköltség')
+      .setOption('legend', { position: 'none' })
+      .setOption('hAxis', { title: 'Hónap' })
+      .setOption('vAxis', { title: 'Ft' })
+      .setPosition(46, 1, 0, 0)
+      .build();
+    sh.insertChart(ch5);
+  } catch (e) { console.error('ch5', e); }
 }
 
 function setupArchiveSheet_COMPLETE(sh) {
@@ -189,21 +238,9 @@ function applyConditionalFormattingByType_COMPLETE() {
   if (!sh) return;
   sh.clearConditionalFormatRules();
   const rules = [
-    SpreadsheetApp.newConditionalFormatRule()
-      .whenNumberGreaterThan(10)
-      .setBackground('#ffd8b1')
-      .setRanges([sh.getRange('D2:D')])
-      .build(),
-    SpreadsheetApp.newConditionalFormatRule()
-      .whenFormulaSatisfied('=G2>5000')
-      .setBackground('#ffb3b3')
-      .setRanges([sh.getRange('G2:G')])
-      .build(),
-    SpreadsheetApp.newConditionalFormatRule()
-      .whenNumberGreaterThan(48)
-      .setBackground('#fff2cc')
-      .setRanges([sh.getRange('E2:E')])
-      .build()
+    SpreadsheetApp.newConditionalFormatRule().whenNumberGreaterThan(10).setBackground('#ffd8b1').setRanges([sh.getRange('D2:D')]).build(),
+    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=G2>5000').setBackground('#ffb3b3').setRanges([sh.getRange('G2:G')]).build(),
+    SpreadsheetApp.newConditionalFormatRule().whenNumberGreaterThan(48).setBackground('#fff2cc').setRanges([sh.getRange('E2:E')]).build()
   ];
   sh.setConditionalFormatRules(rules);
 }
@@ -213,14 +250,8 @@ function repairValidations_COMPLETE() {
   const ds = ss.getSheetByName('Napi_Adatok');
   if (!ds) return;
   ds.getRange('1:1').clearDataValidations();
-  ds.getRange('A2:A').setDataValidation(
-    SpreadsheetApp.newDataValidation().requireDate().setAllowInvalid(false).build()
-  );
-  // stabil fix lista C oszlopra
-  const typeRuleFixed = SpreadsheetApp.newDataValidation()
-    .requireValueInList(['Villany','Gáz','Víz'], true)
-    .setAllowInvalid(false)
-    .build();
+  ds.getRange('A2:A').setDataValidation(SpreadsheetApp.newDataValidation().requireDate().setAllowInvalid(false).build());
+  const typeRuleFixed = SpreadsheetApp.newDataValidation().requireValueInList(['Villany','Gáz','Víz'], true).setAllowInvalid(false).build();
   ds.getRange('C2:C').setDataValidation(typeRuleFixed);
-  ss.toast('Validációk javítva');
+  SpreadsheetApp.getActive().toast('Validációk javítva');
 }
